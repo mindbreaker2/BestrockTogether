@@ -3,11 +3,14 @@ package com.example.bestrocktogether
 import android.content.Context
 import android.media.MediaPlayer
 import android.os.Bundle
-import android.util.Log
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.view.LayoutInflater
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
@@ -15,15 +18,14 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import kotlinx.coroutines.*
+import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
-import java.net.*
-import java.nio.ByteBuffer
-import java.nio.charset.StandardCharsets
-import kotlin.experimental.and
-import kotlin.experimental.inv
+import java.net.Inet4Address
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
-data class Server(val ip: String, val port: Int)
+data class Server(val ip: String, val port: Int, val https: Boolean = false)
 class ServersAdapter(
     private val servers: MutableList<Server>,
     private val onServerClick: (Server) -> Unit,
@@ -52,8 +54,8 @@ class ServersAdapter(
         holder.deleteButton.setOnClickListener {
             val currentPosition = holder.adapterPosition
             if (currentPosition != RecyclerView.NO_POSITION) {
-                onDeleteClick(server)
                 servers.removeAt(currentPosition)
+                onDeleteClick(server)
                 notifyItemRemoved(currentPosition)
                 notifyItemRangeChanged(currentPosition, servers.size)
             }
@@ -81,555 +83,208 @@ fun saveServers(context: Context, servers: List<Server>) {
     file.writeText(json)
 }
 
-class MainActivity : AppCompatActivity() {
 
-    private lateinit var ipEditText: EditText
-    private lateinit var portEditText: EditText
+class MainActivity : AppCompatActivity() {
+    private lateinit var hostInput: EditText
+    private lateinit var portInput: EditText
+    private lateinit var httpsInput: CheckBox
     private lateinit var startButton: Button
     private lateinit var testButton: Button
-    private lateinit var testOpenConnection: Button
-    private lateinit var statusTextView: TextView
-    private lateinit var serversRecyclerView: RecyclerView
-    private lateinit var serversAdapter: ServersAdapter
+    private lateinit var status: TextView
+    private lateinit var sound: MediaPlayer
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private val worker = Executors.newSingleThreadExecutor()
+    private val generation = AtomicInteger()
+    private val processLock = Any()
+    private var engine: Process? = null
+    private var running = false
+    private var testing = false
+    private data class WifiLan(val network: Network, val cidr: String)
 
-    private var isProxyRunning = false
-    private var proxyJob: Job? = null
-    private val dynamicPortSocketMap = mutableMapOf<Int, DatagramSocket>()
-    private var serverSocket:DatagramSocket? = null
-    private var clientSocket:DatagramSocket? = null
-    private var pingPongSocket:DatagramSocket? = null
-
-
-    private var lastClientAddress: InetAddress? = null
-    private var lastClientPort: Int = 0
-//a tester
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-    val toolbar: Toolbar = findViewById(R.id.my_toolbar)
-    setSupportActionBar(toolbar)
-    getSupportActionBar()?.setDisplayShowTitleEnabled(false)
-
-    val helpButton: ImageButton = findViewById(R.id.help_button)
-    helpButton.setOnClickListener {
-        val dialog = GuideDialogFragment()
-        dialog.show(supportFragmentManager, "GuideDialogFragment")
-    }
-
-    ipEditText = findViewById(R.id.ipEditText)
-        portEditText = findViewById(R.id.portEditText)
+        setSupportActionBar(findViewById<Toolbar>(R.id.my_toolbar))
+        supportActionBar?.setDisplayShowTitleEnabled(false)
+        hostInput = findViewById(R.id.ipEditText)
+        portInput = findViewById(R.id.portEditText)
+        httpsInput = findViewById(R.id.httpsCheckBox)
         startButton = findViewById(R.id.startButton)
         testButton = findViewById(R.id.testButton)
-        testOpenConnection = findViewById(R.id.testOpenConnection)
-        statusTextView = findViewById(R.id.statusTextView)
-        serversRecyclerView = findViewById(R.id.serversRecyclerView)
-
-    val sound: MediaPlayer = MediaPlayer.create(this, R.raw.minecraft_click)
-
-        testOpenConnection.visibility = View.GONE
-
-        /*testOpenConnection.setOnClickListener{
-            sound.start()
-            sendOpenConnectionRequest2()
-            testHandleOpenConnectionRequest2()
-        }*/
-
+        status = findViewById(R.id.statusTextView)
+        portInput.setText("19132")
+        sound = MediaPlayer.create(this, R.raw.minecraft_click)
+        findViewById<ImageButton>(R.id.help_button).setOnClickListener {
+            GuideDialogFragment().show(supportFragmentManager, "guide")
+        }
+        val favorites = try { loadServers(this) } catch (_: Exception) { mutableListOf() }
+        val adapter = ServersAdapter(favorites, { server ->
+            hostInput.setText(server.ip)
+            portInput.setText(server.port.toString())
+            httpsInput.isChecked = server.https
+        }, { saveServers(this, favorites) })
+        findViewById<RecyclerView>(R.id.serversRecyclerView).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            this.adapter = adapter
+        }
         testButton.setOnClickListener {
-            sound.start()
-            testConnection()
+            playSound()
+            target()?.let { target -> launchEngine(target, true) }
         }
-
-        portEditText.setText("19132")
-
-    val serversList = loadServers(this).toMutableList()  // Assurez-vous que c'est une MutableList
-    serversAdapter = ServersAdapter(serversList,
-        onServerClick = { server ->
-            ipEditText.setText(server.ip)
-            portEditText.setText(server.port.toString())
-        },
-        onDeleteClick = { server ->
-            sound.start()
-
-            // Sauvegarde de la liste mise à jour après la suppression
-            saveServers(this, serversList)
-        }
-    )
-
-
-
-    serversRecyclerView.adapter = serversAdapter
-        serversRecyclerView.layoutManager = LinearLayoutManager(this)
-
         startButton.setOnClickListener {
-            sound.start()
-            val serverIp = ipEditText.text.toString()
-            val serverPort = portEditText.text.toString().toIntOrNull()
-
-            if (serverIp.isEmpty() || serverPort == null) {
-                statusTextView.text = "Veuillez entrer une adresse IP et un port valides."
-            } else {
-                if (isProxyRunning) {
-                    stopProxy()
-                } else {
-                    startProxy(serverIp, serverPort)
-
-                    val newServer = Server(serverIp, serverPort)
-                    if (!serversList.any { it.ip == serverIp && it.port == serverPort }) {
-                        serversList.add(newServer)
-                        saveServers(this, serversList)
-                        serversAdapter.notifyDataSetChanged()
-                    }
+            playSound()
+            if (running) { stopEngine(); return@setOnClickListener }
+            target()?.let { target ->
+                if (launchEngine(target, false) && !favorites.contains(target)) {
+                    favorites.add(target)
+                    saveServers(this, favorites)
+                    adapter.notifyDataSetChanged()
                 }
             }
         }
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
-            android.R.id.home -> {
-                Log.d("test","boutton cliqué")
-                true
-            }
-            else -> super.onOptionsItemSelected(item)
+    private fun playSound() { try { sound.start() } catch (_: Exception) {} }
+
+    private fun target(): Server? {
+        val host = hostInput.text.toString().trim()
+        val port = portInput.text.toString().toIntOrNull()
+        if (host.length !in 1..253 || !host.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")) ||
+            host.split('.').any { it.isEmpty() || it.length > 63 || it.startsWith('-') || it.endsWith('-') } ||
+            port == null || port !in 1..65535) {
+            status.setText(R.string.direct_invalid)
+            return null
         }
+        return Server(host, port, httpsInput.isChecked)
     }
 
-    private fun startProxy(serverIp: String, serverPort: Int) {
-        isProxyRunning = true
-        statusTextView.text = "Proxy démarré"
-        startButton.text = "Arrêter le Proxy"
+    private fun wifiLan(): WifiLan? {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val props = cm.getLinkProperties(network) ?: continue
+            for (addr in props.linkAddresses) {
+                val ip = addr.address
+                if (ip is Inet4Address && ip.isSiteLocalAddress && addr.prefixLength in 8..32) {
+                    return WifiLan(network, "${ip.hostAddress}/${addr.prefixLength}")
+                }
+            }
+        }
+        return null
+    }
 
-        proxyJob = CoroutineScope(Dispatchers.IO).launch {
+    private fun launchEngine(target: Server, check: Boolean): Boolean {
+        if (running || testing) return false
+        val lan = wifiLan() ?: run { status.setText(R.string.direct_wifi); return false }
+        val exe = File(applicationInfo.nativeLibraryDir, "libbestrock_engine.so")
+        if (!exe.isFile || !exe.canExecute()) { status.setText(R.string.direct_engine_missing); return false }
+        val id = generation.incrementAndGet()
+        running = !check
+        testing = check
+        startButton.setText(if (running) R.string.direct_stop else R.string.direct_start)
+        startButton.isEnabled = !check
+        testButton.isEnabled = false
+        status.setText(R.string.direct_resolving)
+        if (!check) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             try {
-                clientSocket = DatagramSocket(19132)
-                serverSocket = DatagramSocket()
-
-                val clientToServerJob = launch {
-                    try {
-                        while (isActive) {
-                            val clientBuffer = ByteArray(4096)
-                            val packetFromClient = DatagramPacket(clientBuffer, clientBuffer.size)
-                            clientSocket?.receive(packetFromClient)
-                            Log.d("Proxy", "Reçu du client : ${packetFromClient.length} octets de ${packetFromClient.address}:${packetFromClient.port}")
-
-                            if (isPingPacket(packetFromClient.data)) {
-                                Log.d("Proxy", "Paquet Ping détecté")
-                            } else if (isPongPacket(packetFromClient.data)) {
+                multicastLock = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                    .createMulticastLock("BestRockTransfer").also { it.setReferenceCounted(false); it.acquire() }
+            } catch (_: Exception) { /* unicast discovery can still work */ }
+        }
+        worker.execute {
+            var child: Process? = null
+            var config: File? = null
+            var exitCode = 1
+            var lastError = ""
+            try {
+                // Android's DNS resolver works on the selected Wi-Fi network. The native engine
+                // uses this IPv4 for its HTTPS/HTTP probe and retains the original host for TLS.
+                val resolved = lan.network.getAllByName(target.ip).firstOrNull { it is Inet4Address }
+                    ?: throw IllegalArgumentException("IPv4 introuvable / no IPv4 address")
+                if (generation.get() != id) return@execute
+                val cfg = File.createTempFile("bestrock-", ".json", cacheDir)
+                config = cfg
+                cfg.writeText(JSONObject().put("bind", ":7551").put("worlds", JSONArray().put(
+                    JSONObject().put("host", target.ip).put("port", target.port).put("https", target.https)
+                        .put("resolved_ipv4", resolved.hostAddress))) .toString())
+                val args = mutableListOf(exe.absolutePath, "-config", cfg.absolutePath, "-android-local", lan.cidr)
+                if (check) args.add("-check")
+                synchronized(processLock) {
+                    if (generation.get() != id) return@execute
+                    child = ProcessBuilder(args).directory(cacheDir).redirectErrorStream(true).start()
+                    engine = child
+                }
+                // Do not write to stdin. It remains open until Stop; the native engine exits if
+                // the pipe closes (including app process death).
+                child!!.inputStream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        val text = line.take(240)
+                        if (text.contains("ERROR") || text.contains("WARN") || text.startsWith("FAIL")) lastError = text
+                        runOnUiThread {
+                            if (generation.get() != id) return@runOnUiThread
+                            when {
+                                text.contains("world announced") -> status.setText(R.string.direct_announced)
+                                text.contains("console transferred") -> status.setText(R.string.direct_sent)
+                                text.startsWith("OK") -> status.setText(R.string.direct_test_ok)
+                                text.contains("unsupported server protocol") -> status.setText(R.string.direct_unsupported)
+                                text.contains("server info unavailable") || text.contains("session ended") ->
+                                    status.text = getString(R.string.direct_error, text)
                             }
-                            if (isOpenConnectionRequest2(packetFromClient.data)){
-                                Log.d("Proxy", "Paquet Open Connection Request 2 détecté")
-                                val modifiedData = handleOpenConnectionRequest2(packetFromClient.data, serverIp, serverPort)
-                                // Mettez à jour les données du paquet avec celles modifiées
-                                packetFromClient.setData(modifiedData)
-                            }
-
-                            val serverAddress = InetAddress.getByName(serverIp)
-                            val packetToServer = DatagramPacket(packetFromClient.data, packetFromClient.length, serverAddress, serverPort)
-                            serverSocket?.send(packetToServer)
-                            Log.d("Proxy", "Envoyé au serveur : ${packetToServer.length} octets à ${serverIp}:${serverPort}")
-
-                            lastClientAddress = packetFromClient.address
-                            lastClientPort = packetFromClient.port
                         }
-                    } catch (e: SocketException) {
-                        Log.e("Proxy", "Erreur côté client -> serveur : ${e.message}")
                     }
                 }
-
-                val serverToClientJob = launch {
-                    try {
-                        while (isActive) {
-                            val serverBuffer = ByteArray(4096)
-                            val packetFromServer = DatagramPacket(serverBuffer, serverBuffer.size)
-                            serverSocket?.receive(packetFromServer)
-                            Log.d("Proxy", "Reçu du serveur : ${packetFromServer.length} octets de ${packetFromServer.address}:${packetFromServer.port}")
-
-                            if (isPingPacket(packetFromServer.data)) {
-                                Log.d("Proxy", "Paquet Ping détecté")
-                            } else if (isPongPacket(packetFromServer.data)) {
-                                Log.d("Pong", "paquet pong reçu du serveur")
-                                handlePongPacket(packetFromServer)
-                            }
-                            if (isOpenConnectionRequest2(packetFromServer.data)){
-                                Log.d("Proxy", "Paquet Open Connection Request 2 détecté")
-                                val modifiedData = handleOpenConnectionRequest2(packetFromServer.data, serverIp, serverPort)
-                                // Mettez à jour les données du paquet avec celles modifiées
-                                packetFromServer.setData(modifiedData)
-                            }
-
-                            if (lastClientAddress != null && lastClientPort != 0) {
-                                val packetToClient = DatagramPacket(packetFromServer.data, packetFromServer.length, lastClientAddress, lastClientPort)
-                                clientSocket?.send(packetToClient)
-                                Log.d("Proxy", "Envoyé au client : ${packetToClient.length} octets à ${lastClientAddress}:${lastClientPort}")
-                            }
-                        }
-                    } catch (e: SocketException) {
-                        Log.e("Proxy", "Erreur côté serveur -> client : ${e.message}")
+                exitCode = child!!.waitFor()
+            } catch (e: Exception) { lastError = e.localizedMessage.orEmpty().take(240) }
+            finally {
+                synchronized(processLock) { if (engine === child) engine = null }
+                try { child?.outputStream?.close() } catch (_: Exception) {}
+                child?.destroy()
+                config?.delete()
+                runOnUiThread {
+                    if (generation.get() == id) {
+                        running = false; testing = false; resetControls()
+                        if (check && exitCode == 0) status.setText(R.string.direct_test_ok)
+                        else if (exitCode != 0) status.text = getString(R.string.direct_error, lastError.ifBlank { "code $exitCode" })
+                        else status.setText(R.string.direct_stopped)
                     }
                 }
-
-                clientToServerJob.join()
-                serverToClientJob.join()
-
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    statusTextView.text = "Erreur dans la gestion du proxy : ${e.message}"
-                }
-            } finally {
-                clientSocket?.close()
-                serverSocket?.close()
             }
         }
+        return true
     }
 
-
-
-    private fun handlePingPacket(packetFromClient: DatagramPacket, serverIp: String, serverPort: Int) {
-        val serverAddress = InetAddress.getByName(serverIp)
-        val packetToServer = DatagramPacket(packetFromClient.data, packetFromClient.length, serverAddress, serverPort)
-        serverSocket?.send(packetToServer)
-        Log.d("Proxy", "Ping transféré au serveur : ${packetToServer.length} octets à ${serverIp}:${serverPort}")
+    private fun resetControls() {
+        startButton.setText(R.string.direct_start)
+        startButton.isEnabled = true
+        testButton.isEnabled = true
+        multicastLock?.let { if (it.isHeld) it.release() }
+        multicastLock = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    private fun handlePongPacket(packetFromClient: DatagramPacket) {
-        val data = packetFromClient.data
-        val length = packetFromClient.length
-
-        // Analyser et modifier le paquet Pong
-        modifyPongPacketPorts(data)
-
-        // Préparer et envoyer le paquet modifié au client
-        val clientAddress = lastClientAddress ?: packetFromClient.address
-        val clientPort = lastClientPort.takeIf { it != 0 } ?: packetFromClient.port
-        val packetToClient = DatagramPacket(data, length, clientAddress, clientPort)
-        pingPongSocket?.send(packetToClient)
-        Log.d("Proxy", "Pong modifié transféré au client : ${packetToClient.length} octets à ${clientAddress}:${clientPort}")
-    }
-
-    // Fonction pour modifier les ports dans le paquet Pong
-    private fun modifyPongPacketPorts(data: ByteArray) {
-        Log.d("pong","paquet original : ${data.joinToString("") { it.toChar().toString() }}")
-        try {
-            // Représentation binaire du port 19132
-            val newPortBytes = byteArrayOf(
-                0b00110001, 0b00111001, 0b00110001, 0b00110011, 0b00110010
-            )
-
-            // Représentation binaire du point-virgule (;)
-            val semicolonByte = 0b00111011.toByte()
-
-            // Rechercher et modifier les ports en partant de la fin du paquet
-            var modified = false
-            var currentIndex = data.size - 1
-
-            // Ignorez les 00000000 à la fin
-            while (currentIndex >= 0 && data[currentIndex] == 0b00000000.toByte()) {
-                currentIndex--
-            }
-
-            // Trouver les deux derniers points-virgules et remplacer les 5 octets précédents par le nouveau port
-            repeat(2) {
-                while (currentIndex >= 0 && data[currentIndex] != semicolonByte) {
-                    currentIndex--
-                }
-
-                if (currentIndex >= 5) {
-                    // Remplacer les 5 octets précédant le point-virgule
-                    for (i in 0 until 5) {
-                        data[currentIndex - 5 + i] = newPortBytes[i]
-                    }
-                    modified = true
-                    currentIndex -= 6 // Passer le point-virgule et les 5 octets modifiés
-                } else {
-                    println("D/Pong: Erreur - Indice trop bas pour modifier le port.")
-                    return
-                }
-            }
-
-            if (modified) {
-                // Log du paquet modifié pour vérification
-                val modifiedPacketString = data.joinToString("") { it.toChar().toString() }
-                println("D/Pong: paquet Pong modifié : $modifiedPacketString")
-            } else {
-                println("D/Pong: Aucun port trouvé pour modification.")
-            }
-        } catch (e: Exception) {
-            println("D/Pong: Erreur lors de la modification des ports - ${e.message}")
+    private fun stopEngine() {
+        generation.incrementAndGet()
+        synchronized(processLock) {
+            try { engine?.outputStream?.close() } catch (_: Exception) {}
+            engine?.destroy()
+            engine = null
         }
+        running = false; testing = false
+        resetControls()
+        status.setText(R.string.direct_stopped)
     }
 
-
-
-
-    private fun handleOtherPackets(packetFromClient: DatagramPacket, serverIp: String, serverPort: Int) {
-        val dynamicPort = (10000..65535).random()
-        val dynamicSocket = DatagramSocket(dynamicPort)
-        dynamicPortSocketMap[dynamicPort] = dynamicSocket
-        val serverAddress = InetAddress.getByName(serverIp)
-        val packetToServer = DatagramPacket(packetFromClient.data, packetFromClient.length, serverAddress, serverPort)
-        dynamicSocket.send(packetToServer)
-        Log.d("Proxy", "Paquet transféré au serveur : ${packetToServer.length} octets à ${serverIp}:${serverPort}")
+    override fun onStop() {
+        if (running || testing) stopEngine()
+        super.onStop()
     }
 
-    private fun handleServerResponse(packetFromServer: DatagramPacket) {
-        val dynamicPort = (10000..65535).random()
-        val dynamicSocket = DatagramSocket(dynamicPort)
-        dynamicPortSocketMap[dynamicPort] = dynamicSocket
-        val clientAddress = lastClientAddress ?: packetFromServer.address
-        val clientPort = lastClientPort.takeIf { it != 0 } ?: packetFromServer.port
-        val packetToClient = DatagramPacket(packetFromServer.data, packetFromServer.length, clientAddress, clientPort)
-        dynamicSocket.send(packetToClient)
-        Log.d("Proxy", "Réponse du serveur transférée au client : ${packetToClient.length} octets à ${clientAddress}:${clientPort}")
-    }
-
-    private fun handleServerPackets(packetFromServer: DatagramPacket) {
-        val clientAddress = lastClientAddress ?: packetFromServer.address
-        val clientPort = lastClientPort.takeIf { it != 0 } ?: packetFromServer.port
-        val packetToClient = DatagramPacket(packetFromServer.data, packetFromServer.length, clientAddress, clientPort)
-        serverSocket?.send(packetToClient)
-        Log.d("Proxy", "Paquet du serveur transféré au client : ${packetToClient.length} octets à ${clientAddress}:${clientPort}")
-    }
-
-    suspend fun pingServer(ip: String, port: Int): String {
-        return withContext(Dispatchers.IO) {
-            try {
-                val socket = DatagramSocket()
-                socket.soTimeout = 10000
-
-                val address = InetAddress.getByName(ip)
-
-                // Construire le paquet de ping pour Bedrock
-                // Définir la taille du message
-                val magicId = byteArrayOf(
-                    0x00, 0xff.toByte(), 0xff.toByte(), 0x00, 0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(),
-                    0xfd.toByte(), 0xfd.toByte(), 0xfd.toByte(), 0xfd.toByte(), 0x12, 0x34, 0x56, 0x78
-                )
-
-                val timestamp = System.currentTimeMillis()
-                val timestampBytes = ByteArray(8)
-                for (i in 0 until 8) {
-                    timestampBytes[i] = (timestamp shr (56 - i * 8)).toByte()
-                }
-
-                // La taille totale du message : timestamp + magicId
-                val message = ByteArray(1 + 8 + magicId.size)
-                message[0] = 0x01 // Type du paquet "unconnected ping"
-
-                System.arraycopy(timestampBytes, 0, message, 1, timestampBytes.size)
-                System.arraycopy(magicId, 0, message, 1 + timestampBytes.size, magicId.size)
-
-                // Créer et envoyer le paquet
-                val packet = DatagramPacket(message, message.size, address, port)
-                socket.send(packet)
-
-                // Recevoir la réponse du serveur
-                val buffer = ByteArray(1024)
-                val responsePacket = DatagramPacket(buffer, buffer.size)
-                socket.receive(responsePacket)
-
-                // Traiter la réponse
-                val response = responsePacket.data.copyOfRange(0, responsePacket.length)
-                val responseString = String(response)
-
-                socket.close()
-
-                responseString
-            } catch (e: Exception) {
-                "Erreur: ${e::class.simpleName} - ${e.message}"
-            }
-        }
-    }
-
-
-
-    private fun testConnection() {
-        val ip = ipEditText.text.toString()
-        val port = portEditText.text.toString().toIntOrNull() ?: return
-
-        CoroutineScope(Dispatchers.Main).launch {
-            val result = pingServer(ip, port)
-            statusTextView.text = parseBedrockPingResponse(result)
-            Log.d("reponse", result)
-        }
-    }
-
-    private fun parseBedrockPingResponse(response: String): String {
-        val text_joueur = getString(R.string.players)
-        Log.d("Pong","réponse du serveur : $response")
-        val data = response.split(";")
-        return if (data.size >= 6) {
-            """
-        MOTD: ${data[1]}
-        Version: ${data[3]}
-        ${text_joueur}: ${data[4]} / ${data[5]}
-        """.trimIndent()
-        } else {
-            "Réponse invalide du serveur"
-        }
-    }
-
-
-    private suspend fun sendOpenConnectionRequest1(): String {
-        return withContext(Dispatchers.IO) {
-            try {
-                // Crée un socket sans spécifier de port pour avoir un port source aléatoire
-                val socket = DatagramSocket()
-
-                // Construction du paquet Open Connection Request 1
-                val packetId: Byte = 0x05
-                val mtuSize: Short = 1492
-                val guid: Long = 0L
-                val magicId = byteArrayOf(
-                    0x00.toByte(), 0xff.toByte(), 0xff.toByte(), 0x00.toByte(),
-                    0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(),
-                    0xfd.toByte(), 0xfd.toByte(), 0x12.toByte(), 0x34.toByte(),
-                    0x56.toByte(), 0x78.toByte()
-                )
-
-                val buffer = ByteBuffer.allocate(18 + magicId.size)
-                buffer.put(packetId)
-                buffer.put(magicId)
-                buffer.putShort(mtuSize)
-                buffer.putLong(guid)
-
-                val packetData = buffer.array()
-
-                // Définir l'adresse et le port de destination (localhost:19132)
-                val address = InetAddress.getByName("localhost")
-                val packet = DatagramPacket(packetData, packetData.size, address, 19132)
-
-                // Envoyer le paquet depuis un port source aléatoire
-                socket.send(packet)
-
-                Log.d("Test", "Paquet 'Open Connection Request 1' envoyé à localhost:19132 depuis ${socket.localPort}")
-                val port_envoi = socket.localPort
-
-                socket.close()
-
-                "Paquet 'Open Connection Request 1' envoyé avec succès à localhost:19132 depuis le port ${port_envoi}"
-            } catch (e: Exception) {
-                "Erreur lors de l'envoi du paquet : ${e.message}"
-            }
-        }
-    }
-
-
-    private fun stopProxy() {
-        proxyJob?.cancel()
-        isProxyRunning = false
-        startButton.text = "Démarrer le Proxy"
-        statusTextView.text = "Proxy arrêté"
-        dynamicPortSocketMap.values.forEach { it.close() }
-    }
-
-    private fun isOpenConnectionRequest2(data: ByteArray): Boolean {
-        return data.isNotEmpty() && data[0] == 0x07.toByte() && data.size >= 24
-    }
-
-    private fun handleOpenConnectionRequest2(data: ByteArray, newIp: String, newPort: Int): ByteArray {
-        // Offset basé sur l'analyse précédente (IP commence à l'octet 24)
-        val ipOffset = 23 // L'IP commence à l'octet 24 (index 23)
-        val portOffset = ipOffset + 4 // Le port suit directement l'IP
-
-        // Extraction de l'IP (4 octets) et du Port (2 octets)
-        val ipBytes = data.copyOfRange(ipOffset, ipOffset + 4)
-        val portBytes = data.copyOfRange(portOffset, portOffset + 2)
-
-        // Inverser les bits pour obtenir l'IP réelle
-        val realIpBytes = ipBytes.map { byte -> byte.inv() }.toByteArray()
-        val originalIp = InetAddress.getByAddress(realIpBytes).hostAddress
-
-        // Conversion du port de l'hexadécimal au décimal
-        val originalPort = ByteBuffer.wrap(portBytes).short.toInt() and 0xFFFF
-        Log.d("Proxy", "Packet OpenConnectionRequest2: ${data.joinToString(" ") { byte -> String.format("%02x", byte) }}")
-        Log.d("Proxy", "IP et port originaux détectés: $originalIp:$originalPort")
-
-        // Conversion de la nouvelle IP en bytes et application du bitwise NOT
-        val newIpBytes = InetAddress.getByName(newIp).address.map { byte -> byte.inv() }.toByteArray()
-
-        // Conversion du nouveau port en bytes (sans bitwise NOT)
-        val newPortBytes = ByteBuffer.allocate(2).putShort(newPort.toShort()).array()
-
-        // Remplacement de l'IP et du port dans le paquet
-        System.arraycopy(newIpBytes, 0, data, ipOffset, newIpBytes.size)
-        System.arraycopy(newPortBytes, 0, data, portOffset, newPortBytes.size)
-
-        // Log pour vérifier le paquet modifié
-        val modifiedPacket = data.joinToString(" ") { byte -> String.format("%02x", byte) }
-        Log.d("Proxy", "Paquet modifié: $modifiedPacket")
-
-        // Retourne le paquet modifié
-        return data
-    }
-
-
-    private fun isPingPacket(data: ByteArray): Boolean {
-        return data.isNotEmpty() && data[0] == 0x01.toByte() && data.size >= 24
-    }
-
-
-    private fun isPongPacket(data: ByteArray): Boolean {
-        return return data.isNotEmpty() && data.size >= 1 && data[0] == 0x1C.toByte() // Vérifiez l'identifiant du paquet Pong
-    }
-
-
-    //fonctions de test
-    fun createOpenConnectionRequest2Packet(
-        ip: String = "127.0.0.1",
-        port: Int = 19132,
-        mtu: Int = 1492,
-        clientGuid: Long = 123456789L
-    ): ByteArray {
-        val packetId: Byte = 0x07
-        val magic = byteArrayOf(
-            0x00.toByte(), 0xff.toByte(), 0xff.toByte(), 0x00.toByte(),
-            0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(), 0xfe.toByte(),
-            0xfd.toByte(), 0xfd.toByte(), 0xfd.toByte(), 0xfd.toByte(),
-            0x12.toByte(), 0x34.toByte(), 0x56.toByte(), 0x78.toByte()
-        )
-        val clientSupportsSecurity = 0x00.toByte()
-
-        // Conversion de l'IP en binaire
-        val ipParts = ip.split(".").map { it.toInt().toByte() }.toByteArray()
-
-        // Conversion du port en binaire
-        val portBinary = ByteBuffer.allocate(2).putShort(port.toShort()).array()
-
-        // Conversion du MTU en binaire
-        val mtuBinary = ByteBuffer.allocate(2).putShort(mtu.toShort()).array()
-
-        // Conversion du GUID client en binaire
-        val guidBinary = ByteBuffer.allocate(8).putLong(clientGuid).array()
-
-        // Combinaison des différents composants dans un seul paquet
-        val packet = ByteBuffer.allocate(1 + magic.size + 1 + ipParts.size + portBinary.size + mtuBinary.size + guidBinary.size)
-            .put(packetId)
-            .put(magic)
-            .put(clientSupportsSecurity)
-            .put(ipParts)
-            .put(portBinary)
-            .put(mtuBinary)
-            .put(guidBinary)
-            .array()
-
-        return packet
-    }
-
-    fun sendOpenConnectionRequest2(ip: String = "127.0.0.1", port: Int = 1932) {
-        Thread {
-            try {
-                val packet = createOpenConnectionRequest2Packet(ip, port)
-                val packetHex = packet.joinToString(separator = " ") { "%02x".format(it) }
-                println("Contenu du paquet : $packetHex")
-                DatagramSocket().use { socket ->
-                    val address = InetAddress.getByName(ip)
-                    val datagramPacket = DatagramPacket(packet, packet.size, address, port)
-                    socket.send(datagramPacket)
-                    println("Paquet envoyé à $ip:$port")
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }.start()
+    override fun onDestroy() {
+        if (running || testing) stopEngine()
+        worker.shutdownNow()
+        sound.release()
+        super.onDestroy()
     }
 }

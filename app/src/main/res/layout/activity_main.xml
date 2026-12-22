@@ -18,7 +18,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:fontFamily="@font/mc_title"
-            android:text="@string/app_name"
+            android:text="@string/direct_app_name"
             android:layout_gravity="center"
             android:textColor="@color/black"
             android:textSize="20sp"
@@ -40,7 +40,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:fontFamily="@font/mc_regular"
-        android:hint="@string/Server_IP" />
+        android:hint="@string/direct_host_hint" />
 
     <EditText
         android:id="@+id/portEditText"
@@ -49,6 +49,13 @@
         android:fontFamily="@font/mc_regular"
         android:hint="@string/Server_Port"
         android:inputType="number" />
+
+    <CheckBox
+        android:id="@+id/httpsCheckBox"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="@font/mc_regular"
+        android:text="@string/direct_https" />
 
     <Button
         android:id="@+id/startButton"
@@ -59,7 +66,7 @@
         android:layout_marginTop="16dp"
         android:layout_marginBottom="16dp"
         android:textSize="16sp"
-        android:text="@string/start_proxy" />
+        android:text="@string/direct_start" />
 
     <Button
         android:id="@+id/testButton"
@@ -73,6 +80,7 @@
         android:text="@string/Test_connexion" />
 
     <Button
+        android:visibility="gone"
         android:id="@+id/testOpenConnection"
         android:layout_width="match_parent"
         android:fontFamily="@font/mc_regular"
@@ -87,7 +95,7 @@
         android:layout_height="wrap_content"
         android:fontFamily="@font/mc_regular"
         android:padding="10dp"
-        android:text="@string/proxy_not_started"
+        android:text="@string/direct_idle"
         android:textSize="16sp" />
 
 

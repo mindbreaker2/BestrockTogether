@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="direct_app_name">BestRockTogether Test</string>
+    <string name="direct_host_hint">Nom DNS ou IPv4 du serveur</string>
+    <string name="direct_https">Serveur HTTPS (requis sur certaines consoles 26.70)</string>
+    <string name="direct_start">Démarrer le transfert</string>
+    <string name="direct_stop">Arrêter</string>
+    <string name="direct_idle">Prêt - transfert NetherNet expérimental</string>
+    <string name="direct_invalid">Saisis un nom DNS ou une IPv4 et un port valides (1–65535).</string>
+    <string name="direct_wifi">Connecte ce téléphone à un réseau Wi-Fi IPv4 privé.</string>
+    <string name="direct_resolving">Vérification du serveur…</string>
+    <string name="direct_announced">Monde LAN prêt. Rejoins-le depuis la console.</string>
+    <string name="direct_sent">Transfert envoyé. Vérifie la console ; ferme l’app après la connexion.</string>
+    <string name="direct_test_ok">Point de connexion NetherNet du serveur accessible.</string>
+    <string name="direct_error">Échec du transfert/test : %1$s</string>
+    <string name="direct_stopped">Transfert arrêté.</string>
+    <string name="direct_engine_missing">Moteur natif indisponible pour cette architecture Android.</string>
+    <string name="direct_unsupported">Version du serveur non prise en charge.</string>
+</resources>

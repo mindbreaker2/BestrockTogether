@@ -19,19 +19,16 @@ class GuideDialogFragment : DialogFragment() {
         val view = inflater.inflate(R.layout.fragment_guide, container, false)
 
         val markdownText = """
-           
-    Voici quelques instructions pour utiliser l'application :
-    - ***Étape 1*** : Faire ceci         
-    - **Étape 2** : Faire cela
-        
-        
-        
-        
-        
-        
+            **Version de test : transfert direct NetherNet (26.60 / 26.70)**
 
-    - **Étape 3** : avec espace
-""".trimIndent()
+            1. Connecte ton téléphone et ta console au même Wi-Fi / réseau local.
+            2. Entre l’adresse DNS et le port TCP du serveur Bedrock. Coche HTTPS si le serveur le propose (requis par certaines consoles 26.70).
+            3. Teste la connexion, puis démarre le transfert. Attends que le monde soit annoncé.
+            4. Dans Minecraft sur la console, sélectionne le monde LAN. La console se reconnecte directement au serveur cible. Garde l’application ouverte jusqu’à la fin de la connexion.
+            5. Une fois la partie chargée, ferme l’application : si la console reste connectée, le transfert direct fonctionne.
+
+            Attention : prototype expérimental, serveur NetherNet uniquement. Pas de changement de compte, de DNS ni de redirection de ports. La compatibilité avec une vraie console reste à tester.
+        """.trimIndent()
 
         val textView: TextView = view.findViewById(R.id.guide)
         val markwon = context?.let { Markwon.create(it) }
