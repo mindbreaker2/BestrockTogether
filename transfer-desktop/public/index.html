@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BestRockTogether</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><main>
+<header><img src="/logo_v2_round.png" alt=""><h1>BestRockTogether</h1></header>
+<p class="subtitle">Connexion Minecraft Bedrock</p>
+<section><h2>Serveur cible</h2>
+<form id="settings"><label for="host">Adresse du serveur</label><input id="host" required placeholder="play.exemple.fr" maxlength="253">
+<label for="port">Port</label><input id="port" type="number" min="1" max="65535" value="19132" required>
+<label for="version">Version Bedrock</label><input id="version" required>
+<button id="start" type="submit">Démarrer le transfert</button><button id="stop" type="button" disabled>Arrêter</button></form>
+</section>
+<section><h2>Mes serveurs</h2><div id="favorites"></div></section>
+<section><h2>État</h2><p id="status">Chargement…</p><p>Sur la console, ouvre les parties en réseau local puis sélectionne BestRockTogether. Arrête le service après confirmation du transfert.</p><pre id="events" aria-live="polite"></pre></section>
+<footer>Prototype sur ordinateur · Même réseau local requis</footer>
+</main></body></html>

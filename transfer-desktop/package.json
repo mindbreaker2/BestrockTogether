@@ -1,0 +1,29 @@
+{
+  "name": "bestrock-transfer-prototype",
+  "version": "0.1.0-alpha.1",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "Experimental desktop Bedrock transfer server (LAN only)",
+  "dependencies": {
+    "bedrock-protocol": "3.59.0"
+  },
+  "private": true,
+  "overrides": {
+    "cmake-js": {
+      "axios": "1.22.0",
+      "tar": "8.1.12",
+      "unzipper": "0.12.5"
+    },
+    "@azure/msal-node": {
+      "uuid": "11.1.1"
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

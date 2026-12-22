@@ -20,3 +20,7 @@ I don't want to pay to put it on stores so i'll just put it here.
 
 # IOS users
 sorry but can't do anything for you, i'll probably do a version to run on computers in order to let every one play with their friends for free.
+
+## Experimental desktop transfer prototype
+
+A separate [desktop prototype](transfer-desktop/README.md) explores direct Bedrock Transfer packets instead of a permanent proxy. It is an early LAN-only development preview, **not an Android update** and not yet tested on a real console. No new APK is included.
