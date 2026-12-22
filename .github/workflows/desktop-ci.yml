@@ -1,0 +1,48 @@
+name: Desktop transfer checks
+
+on:
+  push:
+    branches: [master, ci-pilot/desktop-20261222]
+    paths:
+      - 'transfer-desktop/**'
+      - '.github/workflows/desktop-ci.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'transfer-desktop/**'
+      - '.github/workflows/desktop-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: transfer-desktop
+    steps:
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Node.js LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Unit tests
+        run: npm test
+      - name: Offline UDP transfer loopback
+        run: timeout 45s node test/loopback.js
+      - name: Test scope
+        run: echo 'Unit and isolated localhost tests only; actual console discovery, authentication and joining a destination are not verified.' >> "$GITHUB_STEP_SUMMARY"
