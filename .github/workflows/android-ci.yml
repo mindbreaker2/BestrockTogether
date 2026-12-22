@@ -1,0 +1,111 @@
+name: Android NetherNet debug APK
+
+on:
+  push:
+    branches: [android-direct-transfer-alpha, ci-pilot/android-20261222]
+    paths:
+      - 'app/**'
+      - 'android-engine/**'
+      - 'scripts/build-android-engine.sh'
+      - '*.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/android-ci.yml'
+  pull_request:
+    branches: [android-direct-transfer-alpha]
+    paths:
+      - 'app/**'
+      - 'android-engine/**'
+      - 'scripts/build-android-engine.sh'
+      - '*.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/android-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout (no persisted credentials)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Go toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Go unit tests
+        working-directory: android-engine
+        run: |
+          go mod download
+          go mod verify
+          go test -mod=readonly ./cmd/nethernet-proxy
+      - name: Build ARM64 transfer engine
+        env:
+          GOFLAGS: -mod=readonly
+        run: |
+          sh scripts/build-android-engine.sh
+          readelf -h app/src/main/jniLibs/arm64-v8a/libbestrock_engine.so | grep -E 'Machine:.*AArch64'
+      - name: Prepare Java 17 and Android SDK
+        run: |
+          test -d "$JAVA_HOME_17_X64"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-34' 'build-tools;30.0.3' 'build-tools;34.0.0'
+      - name: Obtain verified Gradle 7.3.3 distribution
+        # Avoid executing the existing wrapper JAR, which has not been independently matched to this version.
+        run: |
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 \
+            'https://services.gradle.org/distributions/gradle-7.3.3-bin.zip' \
+            --output "$RUNNER_TEMP/gradle-7.3.3-bin.zip"
+          printf '%s  %s\n' b586e04868a22fd817c8971330fec37e298f3242eb85c374181b12d637f80302 "$RUNNER_TEMP/gradle-7.3.3-bin.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/gradle-7.3.3-bin.zip" -d "$RUNNER_TEMP"
+      - name: Android JVM tests and debug build (no production signing)
+        run: |
+          java -version
+          "$RUNNER_TEMP/gradle-7.3.3/bin/gradle" --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify APK, signing and ARM64 payload
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -v 4 "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "package: name='com.example.bestrocktogether.direct'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "sdkVersion:'28'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/apk-badging.txt"
+          unzip -p "$apk" lib/arm64-v8a/libbestrock_engine.so > "$RUNNER_TEMP/apk-engine.so"
+          cmp "$RUNNER_TEMP/apk-engine.so" app/src/main/jniLibs/arm64-v8a/libbestrock_engine.so
+          readelf -h "$RUNNER_TEMP/apk-engine.so" | grep -E 'Machine:.*AArch64'
+          mkdir -p ci-artifact
+          cp "$apk" ci-artifact/BestRockTogether-NetherNet-arm64-debug.apk
+          (cd ci-artifact && sha256sum BestRockTogether-NetherNet-arm64-debug.apk > SHA256SUMS && sha256sum --check SHA256SUMS)
+          {
+            echo '### Experimental ARM64 debug APK'
+            echo 'Go and Android JVM tests, signature, alignment, package and native ELF checked. No physical phone/console test or release.'
+            printf 'Size: %s bytes\n' "$(stat -c '%s' ci-artifact/BestRockTogether-NetherNet-arm64-debug.apk)"
+            cat ci-artifact/SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Store temporary CI artifact
+        # The public repo can expose this debug artifact to readers. No release or permanent signing key.
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BestRockTogether-NetherNet-arm64-debug-${{ github.run_id }}
+          path: ci-artifact/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
